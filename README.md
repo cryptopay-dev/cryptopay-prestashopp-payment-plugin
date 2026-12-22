@@ -7,11 +7,13 @@ The extension allows you to integrate the Cryptopay payment gateway to Prestasho
 ## Requirements
 
 * A Cryptopay merchant account -> Sign up [here](https://business.cryptopay.me/).
-* Widget Key -> Find them [here](https://business.cryptopay.me/app/settings/widget).
+* HTTPS enabled in your store (Shop Parameters -> General -> Enable SSL). Cryptopay accepts only `https://` addresses for callbacks and for returning customers to the store, so payments do not work over plain `http://`.
+* Widget key -> Developers -> [Integration](https://business.cryptopay.me/app/integration), the Online checkout section.
+* Callback URL and Callback shared secret -> Developers -> [Callbacks](https://business.cryptopay.me/app/callbacks).
 * Download the extension from the Prestashop Marketplace [here](https://addons.prestashop.com/).
 
 Support and Feedback
 --------------------
 Prestashop 1.7+
 
-Your feedback is appreciated! If you have specific problems or bugs with this Magento module, please file an issue on Github. For general feedback and support requests, send an email to support@cryptopay.me
+Your feedback is appreciated! If you have specific problems or bugs with this Prestashop module, please file an issue on Github. For general feedback and support requests, send an email to support@cryptopay.me

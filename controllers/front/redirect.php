@@ -9,7 +9,7 @@ class CryptopayRedirectModuleFrontController extends ModuleFrontController {
     public function initContent() {
         parent::initContent();
 
-        global $link;
+        $link = $this->context->link;
         $cart = $this->context->cart;
 
         if (!$this->module->checkCurrency($cart)) {
@@ -48,9 +48,9 @@ class CryptopayRedirectModuleFrontController extends ModuleFrontController {
         );
 
         $params = array(
-            'customId' => 'prestashop_order_' . $cart->id,
+            'customId' => $this->module->getCustomId($cart->id),
             'widgetKey' => Configuration::get('CRYPTOPAY_MODULE_OS_WIDGET_KEY'),
-            'isShowQr' => Configuration::get('CRYPTOPAY_MODULE_OS_SHOW_QR_CODE') == 'Yes' ? 'true' : 'false',
+            'isShowQr' => Configuration::get('CRYPTOPAY_MODULE_OS_SHOW_QR_CODE') == '1' ? 'true' : 'false',
             'theme' => Configuration::get('CRYPTOPAY_MODULE_OS_THEME'),
             'priceCurrency' => $currency->iso_code,
             'priceAmount' => $total,
