@@ -76,7 +76,7 @@ class CryptopayCallbackModuleFrontController extends ModuleFrontController
                 return '*invalid amount*';
             }
             foreach ($orders as $order) {
-                if (!$this->wasCompleted($order)) {
+                if (!$this->module->wasCompleted($order)) {
                     $this->module->changeOrderState($order, Configuration::get('CRYPTOPAY_MODULE_OS_COMPLETE'));
                 }
             }
@@ -149,15 +149,6 @@ class CryptopayCallbackModuleFrontController extends ModuleFrontController
                 $this->module->changeOrderState($order, Configuration::get('CRYPTOPAY_MODULE_OS_REFUSE'));
             }
         }
-    }
-
-    /**
-     * Order::hasBeenPaid() can not be used here: the state chosen as pending may have the "paid" flag
-     */
-    private function wasCompleted($order)
-    {
-        $complete_state = (int) Configuration::get('CRYPTOPAY_MODULE_OS_COMPLETE');
-        return count($order->getHistory((int) $order->id_lang, $complete_state)) > 0;
     }
 
     /**

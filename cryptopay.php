@@ -237,6 +237,8 @@ class Cryptopay extends PaymentModule
             return array();
         }
 
+        $this->lockCart($cart_id);
+
         $first_order = new Order((int) Order::getIdByCartId($cart_id));
         if (!Validate::isLoadedObject($first_order)) {
             return array();
@@ -263,9 +265,34 @@ class Cryptopay extends PaymentModule
         return $orders;
     }
 
+    /**
+     * Two callbacks may come at the same moment. The second one waits here and then reads
+     * the orders already changed by the first one. The lock is released when the request ends.
+     */
+    private function lockCart($cart_id)
+    {
+        $name = 'cryptopay_' . md5(_DB_NAME_ . _DB_PREFIX_ . (int) $cart_id);
+        if (!Db::getInstance()->getValue('SELECT GET_LOCK(\'' . pSQL($name) . '\', 10)', false)) {
+            throw new PrestaShopException('Cryptopay: the order is being updated by another request');
+        }
+    }
+
+    /**
+     * The merchant may move a paid order to the state chosen as pending, it must not become unpaid again
+     */
     public function isPending($order)
     {
-        return (int) $order->current_state === (int) Configuration::get('CRYPTOPAY_MODULE_OS_PENDING');
+        return (int) $order->current_state === (int) Configuration::get('CRYPTOPAY_MODULE_OS_PENDING')
+            && !$this->wasCompleted($order);
+    }
+
+    /**
+     * Order::hasBeenPaid() can not be used here: the state chosen as pending may have the "paid" flag
+     */
+    public function wasCompleted($order)
+    {
+        $complete_state = (int) Configuration::get('CRYPTOPAY_MODULE_OS_COMPLETE');
+        return count($order->getHistory((int) $order->id_lang, $complete_state)) > 0;
     }
 
     public function changeOrderState($order, $state_id)
@@ -278,7 +305,9 @@ class Cryptopay extends PaymentModule
         $history = new OrderHistory();
         $history->id_order = (int) $order->id;
         $history->changeIdOrderState((int) $state_id, (int) $order->id);
-        $history->save();
+        if (!$history->save()) {
+            throw new PrestaShopException('Cryptopay: the order history was not saved');
+        }
     }
 
     public function hookPaymentOptions($params)
