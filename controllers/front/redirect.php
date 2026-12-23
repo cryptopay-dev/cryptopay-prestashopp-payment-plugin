@@ -12,7 +12,10 @@ class CryptopayRedirectModuleFrontController extends ModuleFrontController {
         $link = $this->context->link;
         $cart = $this->context->cart;
 
-        if (!$this->module->checkCurrency($cart)) {
+        // This address can be opened directly, without going through the checkout
+        $customer = new Customer((int) $cart->id_customer);
+        if (!Validate::isLoadedObject($customer) || !$cart->id_address_delivery || !$cart->id_address_invoice
+            || !$this->isPaymentAvailable() || !$this->module->checkCurrency($cart)) {
             Tools::redirect('index.php?controller=order');
         }
 
@@ -26,10 +29,11 @@ class CryptopayRedirectModuleFrontController extends ModuleFrontController {
             $this->module->displayName,
             NULL,
             NULL,
-            $currency->id
+            $currency->id,
+            false,
+            $customer->secure_key
         );
 
-        $customer = new Customer((int)($cart->id_customer));
         $successurl = $link->getPageLink(
             'order-confirmation',
             true,
@@ -64,5 +68,19 @@ class CryptopayRedirectModuleFrontController extends ModuleFrontController {
 
         $url = $redirectUrl . '?' . http_build_query($params);
         Tools::redirect($url);
+    }
+
+    /**
+     * The shop may limit the module by country, customer group, currency or carrier
+     */
+    private function isPaymentAvailable()
+    {
+        foreach (Module::getPaymentModules() as $module) {
+            if ($module['name'] === $this->module->name) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
