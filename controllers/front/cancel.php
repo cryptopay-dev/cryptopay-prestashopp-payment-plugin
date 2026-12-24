@@ -32,19 +32,24 @@ class CryptopayCancelModuleFrontController extends ModuleFrontController
     public function initContent() {
         parent::initContent();
 
-        global $link;
-
-        $cart_id = str_replace(
-            'prestashop_order_', "", 'prestashop_order_' . Tools::getValue('customId')
+        $orders = $this->module->getOrdersByCustomId(
+            Tools::getValue('customId'),
+            (int) $this->context->customer->id
         );
-        $order_id = (int) Order::getIdByCartId((int)$cart_id);
-        $history           = new OrderHistory();
-        $history->id_order = $order_id;
-        $history->changeIdOrderState((int)Configuration::get('PS_OS_CANCELED'), $order_id);
-        $history->save();
+        if (!$orders) {
+            Tools::redirect('index.php?controller=history');
+            return;
+        }
+
+        foreach ($orders as $order) {
+            // A paid or already processed order must not be cancelled by a link
+            if ($this->module->isPending($order)) {
+                $this->module->changeOrderState($order, Configuration::get('PS_OS_CANCELED'));
+            }
+        }
 
         Tools::redirect(
-            $link->getPageLink('order-detail', true, null, 'id_order=' . $order_id)
+            $this->context->link->getPageLink('order-detail', true, null, 'id_order=' . (int) $orders[0]->id)
         );
     }
 }
