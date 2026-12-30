@@ -5,6 +5,9 @@ if (!defined('_PS_VERSION_'))
 
 class Cryptopay extends PaymentModule
 {
+    const CUSTOM_ID_PREFIX = 'prestashop_order_';
+    const LEGACY_ORDER_LIMIT = 'CRYPTOPAY_MODULE_LEGACY_ORDER_LIMIT';
+
     protected $_html = '';
 
     private $environment = 'sandbox';
@@ -18,7 +21,7 @@ class Cryptopay extends PaymentModule
     {
         $this->name = 'cryptopay';
         $this->tab = 'payments_gateways';
-        $this->version = '1.0.0';
+        $this->version = '1.0.1';
         $this->ps_versions_compliancy = array('min' => '1.7', 'max' => _PS_VERSION_);
         $this->author = 'Cryptopay';
         $this->controllers = array('redirect', 'callback', 'cancel');
@@ -33,10 +36,7 @@ class Cryptopay extends PaymentModule
             'CRYPTOPAY_MODULE_OS_CALLBACK_SECRET',
             'CRYPTOPAY_MODULE_OS_BUTTON_TITLE',
             'CRYPTOPAY_MODULE_OS_SHOW_QR_CODE',
-            'CRYPTOPAY_MODULE_OS_THEME',
-            'CRYPTOPAY_MODULE_OS_PENDING',
-            'CRYPTOPAY_MODULE_OS_COMPLETE',
-            'CRYPTOPAY_MODULE_OS_REFUSE'
+            'CRYPTOPAY_MODULE_OS_THEME'
         ));
 
         if (!empty($config['CRYPTOPAY_MODULE_OS_WIDGET_KEY']))
@@ -61,12 +61,6 @@ class Cryptopay extends PaymentModule
 
         if (empty($config['CRYPTOPAY_MODULE_OS_BUTTON_TITLE']))
             Configuration::updateValue('CRYPTOPAY_MODULE_OS_BUTTON_TITLE', 'Cryptopay');
-        if (empty($config['CRYPTOPAY_MODULE_OS_PENDING']))
-            Configuration::updateValue('CRYPTOPAY_MODULE_OS_PENDING', 3);
-        if (empty($config['CRYPTOPAY_MODULE_OS_COMPLETE']))
-            Configuration::updateValue('CRYPTOPAY_MODULE_OS_COMPLETE', 25);
-        if (empty($config['CRYPTOPAY_MODULE_OS_REFUSE']))
-            Configuration::updateValue('CRYPTOPAY_MODULE_OS_REFUSE', 8);
 
         $this->bootstrap = true;
         parent::__construct();
@@ -85,12 +79,108 @@ class Cryptopay extends PaymentModule
         if ($message !== true) {
             $this->warning = $this->l($message);
         }
+
+        if ($this->id && defined('_PS_ADMIN_DIR_')) {
+            $state_warnings = $this->getOrderStateWarnings();
+            if ($state_warnings) {
+                $this->warning = implode(' ', $state_warnings);
+            }
+        }
     }
 
     public function install()
     {
         return parent::install() &&
-            $this->registerHook('paymentOptions');
+            $this->registerHook('paymentOptions') &&
+            $this->installOrderStates();
+    }
+
+    private function installOrderStates()
+    {
+        $pending_state = $this->getOwnPendingState();
+
+        return $pending_state
+            && Configuration::updateValue('CRYPTOPAY_MODULE_OS_PENDING', $pending_state)
+            && Configuration::updateValue('CRYPTOPAY_MODULE_OS_COMPLETE', (int) Configuration::get('PS_OS_PAYMENT'))
+            && Configuration::updateValue('CRYPTOPAY_MODULE_OS_REFUSE', (int) Configuration::get('PS_OS_ERROR'));
+    }
+
+    /**
+     * Get the "Awaiting Cryptopay payment" state, create it if needed.
+     * It is kept on uninstall because existing orders refer to it.
+     *
+     * @return int
+     */
+    public function getOwnPendingState()
+    {
+        $state_id = (int) Db::getInstance()->getValue(
+            'SELECT `id_order_state` FROM `' . _DB_PREFIX_ . 'order_state`
+            WHERE `module_name` = \'' . pSQL($this->name) . '\' AND `deleted` = 0 AND `paid` = 0'
+        );
+        if ($state_id) {
+            return $state_id;
+        }
+
+        $state = new OrderState();
+        $state->name = array();
+        foreach (Language::getLanguages(false) as $language) {
+            $state->name[(int) $language['id_lang']] = 'Awaiting Cryptopay payment';
+        }
+        $state->module_name = $this->name;
+        $state->color = '#34209E';
+        $state->unremovable = true;
+        $state->send_email = false;
+        $state->invoice = false;
+        $state->logable = false;
+        $state->delivery = false;
+        $state->hidden = false;
+        $state->shipped = false;
+        $state->paid = false;
+
+        return $state->add() ? (int) $state->id : 0;
+    }
+
+    public function orderStateExists($state_id)
+    {
+        $state = new OrderState((int) $state_id);
+
+        return Validate::isLoadedObject($state) && !$state->deleted;
+    }
+
+    /**
+     * Problems with the order states chosen in the settings
+     *
+     * @return string[]
+     */
+    private function getOrderStateWarnings()
+    {
+        $warnings = array();
+
+        $pending_id = (int) Configuration::get('CRYPTOPAY_MODULE_OS_PENDING');
+        $pending = new OrderState($pending_id);
+        if (!$this->orderStateExists($pending_id)) {
+            $warnings[] = $this->l('The order status for pending payments does not exist. Choose "Awaiting Cryptopay payment".');
+        } elseif ($pending->paid) {
+            $warnings[] = $this->l('The order status for pending payments marks orders as paid before the payment is received. Choose "Awaiting Cryptopay payment".');
+        }
+
+        $complete_id = (int) Configuration::get('CRYPTOPAY_MODULE_OS_COMPLETE');
+        $complete = new OrderState($complete_id);
+        if (!$this->orderStateExists($complete_id)) {
+            $warnings[] = $this->l('The order status for successful payments does not exist, paid orders will not be updated. Choose "Payment accepted".');
+        } elseif (!$complete->paid) {
+            $warnings[] = $this->l('The order status for successful payments does not mark orders as paid. Choose "Payment accepted".');
+        }
+
+        $refuse_id = (int) Configuration::get('CRYPTOPAY_MODULE_OS_REFUSE');
+        $refuse = new OrderState($refuse_id);
+        if (!$this->orderStateExists($refuse_id)) {
+            $warnings[] = $this->l('The order status for refused payments is not set or does not exist. Choose "Payment error".');
+        } elseif ($refuse->paid) {
+            $warnings[] = $this->l('The order status for refused payments marks orders as paid. Choose "Payment error".');
+        }
+
+        return $warnings;
     }
 
     public function uninstall()
@@ -107,7 +197,117 @@ class Cryptopay extends PaymentModule
             || !Configuration::deleteByName('CRYPTOPAY_MODULE_OS_REFUSE')
             || !parent::uninstall())
             return false;
+        Configuration::deleteByName(self::LEGACY_ORDER_LIMIT);
         return $this->unregisterHook('paymentOptions') && parent::uninstall();
+    }
+
+    /**
+     * Order reference sent to Cryptopay. The token makes it impossible to guess
+     * the custom_id of somebody else's order.
+     */
+    public function getCustomId($cart_id)
+    {
+        return self::CUSTOM_ID_PREFIX . (int) $cart_id . '_' . $this->getCustomIdToken($cart_id);
+    }
+
+    private function getCustomIdToken($cart_id)
+    {
+        return substr(hash_hmac('sha256', self::CUSTOM_ID_PREFIX . (int) $cart_id, _COOKIE_KEY_), 0, 32);
+    }
+
+    /**
+     * Find orders by custom_id. One cart may be split into several orders.
+     *
+     * @param mixed $custom_id
+     * @param int|null $legacy_customer_id when set, orders with an old custom_id (without a token)
+     *                                     are returned only if they belong to this customer
+     *
+     * @return Order[] empty array if custom_id is invalid or the orders do not belong to this module
+     */
+    public function getOrdersByCustomId($custom_id, $legacy_customer_id = null)
+    {
+        $pattern = '/^' . self::CUSTOM_ID_PREFIX . '([1-9][0-9]{0,9})(?:_([0-9a-f]{32}))?$/D';
+        if (!is_string($custom_id) || !preg_match($pattern, $custom_id, $matches)) {
+            return array();
+        }
+
+        $cart_id = (int) $matches[1];
+        $is_legacy = !isset($matches[2]);
+        if (!$is_legacy && !hash_equals($this->getCustomIdToken($cart_id), $matches[2])) {
+            return array();
+        }
+
+        $this->lockCart($cart_id);
+
+        $first_order = new Order((int) Order::getIdByCartId($cart_id));
+        if (!Validate::isLoadedObject($first_order)) {
+            return array();
+        }
+
+        $orders = array();
+        foreach (Order::getByReference($first_order->reference) as $order) {
+            if ((int) $order->id_cart !== $cart_id) {
+                continue;
+            }
+            if ($order->module !== $this->name) {
+                return array();
+            }
+            // custom_id without a token is accepted only for orders placed before the update to 1.0.1
+            if ($is_legacy && (int) $order->id > (int) Configuration::get(self::LEGACY_ORDER_LIMIT)) {
+                return array();
+            }
+            if ($is_legacy && $legacy_customer_id !== null && (int) $order->id_customer !== (int) $legacy_customer_id) {
+                return array();
+            }
+            $orders[] = $order;
+        }
+
+        return $orders;
+    }
+
+    /**
+     * Two callbacks may come at the same moment. The second one waits here and then reads
+     * the orders already changed by the first one. The lock is released when the request ends.
+     */
+    private function lockCart($cart_id)
+    {
+        $name = 'cryptopay_' . md5(_DB_NAME_ . _DB_PREFIX_ . (int) $cart_id);
+        if (!Db::getInstance()->getValue('SELECT GET_LOCK(\'' . pSQL($name) . '\', 10)', false)) {
+            throw new PrestaShopException('Cryptopay: the order is being updated by another request');
+        }
+    }
+
+    /**
+     * The merchant may move a paid order to the state chosen as pending, it must not become unpaid again
+     */
+    public function isPending($order)
+    {
+        return (int) $order->current_state === (int) Configuration::get('CRYPTOPAY_MODULE_OS_PENDING')
+            && !$this->wasCompleted($order);
+    }
+
+    /**
+     * Order::hasBeenPaid() can not be used here: the state chosen as pending may have the "paid" flag
+     */
+    public function wasCompleted($order)
+    {
+        $complete_state = (int) Configuration::get('CRYPTOPAY_MODULE_OS_COMPLETE');
+        return count($order->getHistory((int) $order->id_lang, $complete_state)) > 0;
+    }
+
+    public function changeOrderState($order, $state_id)
+    {
+        // The state for refused payments may be left empty in the settings
+        if (!(int) $state_id) {
+            return;
+        }
+
+        $history = new OrderHistory();
+        $history->id_order = (int) $order->id;
+        $history->changeIdOrderState((int) $state_id, (int) $order->id);
+        if (!$history->save()) {
+            throw new PrestaShopException('Cryptopay: the order history was not saved');
+        }
     }
 
     public function hookPaymentOptions($params)
@@ -188,7 +388,11 @@ class Cryptopay extends PaymentModule
         }
 
         $this->context->smarty->assign('module_dir', $this->_path);
-        $output = $this->context->smarty->fetch($this->local_path . 'views/templates/admin/configure.tpl');
+        $output = '';
+        foreach ($this->getOrderStateWarnings() as $warning) {
+            $output .= $this->displayWarning($warning);
+        }
+        $output .= $this->context->smarty->fetch($this->local_path . 'views/templates/admin/configure.tpl');
         return ($output . $this->displayForm());
     }
 
@@ -237,6 +441,10 @@ class Cryptopay extends PaymentModule
 
     private function getFormArray()
     {
+        $account_url = Configuration::get('CRYPTOPAY_MODULE_OS_ENVIRONMENT') == 'sandbox'
+            ? 'https://business-sandbox.cryptopay.me'
+            : 'https://business.cryptopay.me';
+
         $generic_inputs = array(
             array(
                 'col' => 3,
@@ -266,7 +474,7 @@ class Cryptopay extends PaymentModule
                 'type' => 'text',
                 'name' => 'CRYPTOPAY_MODULE_OS_WIDGET_KEY',
                 'label' => $this->l('Widget key'),
-                'desc' => 'You can get it from the <a href="https://business.cryptopay.me/app/settings/widget" target="_blank">Cryptopay</a> service Settings -> Widget',
+                'desc' => 'Copy it from <a href="' . $account_url . '/app/integration" target="_blank">Developers -&gt; Integration</a> in your Cryptopay account, the Online checkout section',
             ),
             array(
                 'col' => 3,
@@ -275,9 +483,9 @@ class Cryptopay extends PaymentModule
                 'name' => 'CRYPTOPAY_MODULE_OS_CALLBACK_URL',
                 'disabled' => true,
                 'label' => $this->l('Callback url'),
-                'desc' => '1. <a href="https://business.cryptopay.me" target="_blank">Log in</a> to your account on business.cryptopay.me'
+                'desc' => '1. <a href="' . $account_url . '" target="_blank">Log in</a> to your Cryptopay account'
                     . '<br/>'
-                    . '2. Then go to <a href="https://business.cryptopay.me/app/settings/api" target="_blank"> the Settings -&gt; API page </a> and save '
+                    . '2. Then go to <a href="' . $account_url . '/app/callbacks" target="_blank">Developers -&gt; Callbacks</a> and save '
                     . $this->context->link->getModuleLink('cryptopay', 'callback', array('action' => 'progress'))
                     . ' in the Callback URL field'
             ),
@@ -287,7 +495,7 @@ class Cryptopay extends PaymentModule
                 'type' => 'text',
                 'name' => 'CRYPTOPAY_MODULE_OS_CALLBACK_SECRET',
                 'label' => $this->l('Callback secret'),
-                'desc' => 'Get the Callback secret via the Settings -> API page in your account on <a href="https://business.cryptopay.me/app/settings/widget" target="_blank">business.cryptopay.me</a>',
+                'desc' => 'Copy the Callback shared secret from <a href="' . $account_url . '/app/callbacks" target="_blank">Developers -&gt; Callbacks</a> in your Cryptopay account',
             ),
             array(
                 'col' => 3,
